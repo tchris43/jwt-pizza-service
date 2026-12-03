@@ -1,106 +1,60 @@
-const { AsyncLocalStorage } = require('node:async_hooks');
-const config = require('./config.js');
+const config = require('./config');
 
-const confidentialField = /(password|token|jwt|secret|api.?key|authorization|cookie|email|name|stack)/i;
-const requestContext = new AsyncLocalStorage();
-
-function getCurrentUserId() {
-  return requestContext.getStore()?.userId ?? null;
-}
-
-function sanitize(value) {
-  if (Array.isArray(value)) {
-    return value.map(sanitize);
-  }
-
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [key, confidentialField.test(key) ? '[REDACTED]' : sanitize(child)])
-    );
-  }
-
-  if (typeof value === 'string') {
-    return value
-      .replace(/\bBearer\s+\S+/gi, 'Bearer [REDACTED]')
-      .replace(/\bglc_[A-Za-z0-9_-]+\b/g, '[REDACTED]')
-      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]');
-  }
-
-  return value;
-}
-
-function sanitizeSql(sql) {
-  return sql.replace(/'(?:''|\\.|[^'])*'/g, "'[REDACTED]'");
-}
-
-async function sendLogToGrafana(event, eventType) {
-  const { accountId, apiKey, endpointUrl, source } = config.logging || {};
-  if (!accountId || !apiKey || !endpointUrl || !source) {
-    return;
-  }
-
-  const timestamp = `${Date.now()}000000`;
-  const payload = {
-    streams: [
-      {
-        stream: { source, event: eventType },
-        values: [[timestamp, JSON.stringify(sanitize(event))]],
-      },
-    ],
+class Logger {
+  httpLogger = (req, res, next) => {
+    let send = res.send;
+    res.send = (resBody) => {
+      const logData = {
+        authorized: !!req.headers.authorization,
+        path: req.originalUrl,
+        method: req.method,
+        statusCode: res.statusCode,
+        reqBody: JSON.stringify(req.body),
+        resBody: JSON.stringify(resBody),
+      };
+      const level = this.statusToLogLevel(res.statusCode);
+      this.log(level, 'http', logData);
+      res.send = send;
+      return res.send(resBody);
+    };
+    next();
   };
 
-  try {
-    const response = await fetch(endpointUrl, {
-      method: 'POST',
+  log(level, type, logData) {
+    const labels = { component: config.source, level: level, type: type };
+    const values = [this.nowString(), this.sanitize(logData)];
+    const logEvent = { streams: [{ stream: labels, values: [values] }] };
+
+    this.sendLogToGrafana(logEvent);
+  }
+
+  statusToLogLevel(statusCode) {
+    if (statusCode >= 500) return 'error';
+    if (statusCode >= 400) return 'warn';
+    return 'info';
+  }
+
+  nowString() {
+    return (Math.floor(Date.now()) * 1000000).toString();
+  }
+
+  sanitize(logData) {
+    logData = JSON.stringify(logData);
+    return logData.replace(/\\"password\\":\s*\\"[^"]*\\"/g, '\\"password\\": \\"*****\\"');
+  }
+
+  sendLogToGrafana(event) {
+    const body = JSON.stringify(event);
+    fetch(`${config.endpointUrl}`, {
+      method: 'post',
+      body: body,
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Basic ${Buffer.from(`${accountId}:${apiKey}`).toString('base64')}`,
+        Authorization: `Bearer ${config.accountId}:${config.apiKey}`,
       },
-      body: JSON.stringify(payload),
+    }).then((res) => {
+      if (!res.ok) console.log('Failed to send log to Grafana');
     });
-
-    if (!response.ok) {
-      console.error(`Failed to send log to Grafana (HTTP ${response.status})`);
-    }
-  } catch {
-    console.error('Failed to send log to Grafana');
   }
 }
-
-function httpLogger(req, res, next) {
-  const requestBody = sanitize(req.body);
-  let responseBody;
-
-  const sendJson = res.json.bind(res);
-  const sendBody = res.send.bind(res);
-
-  res.json = (body) => {
-    responseBody = sanitize(body);
-    return sendJson(body);
-  };
-
-  res.send = (body) => {
-    if (responseBody === undefined) {
-      responseBody = sanitize(body);
-    }
-    return sendBody(body);
-  };
-
-  res.once('finish', () => {
-    const event = {
-      method: req.method,
-      path: req.path,
-      statusCode: res.statusCode,
-      authorizationHeaderPresent: Boolean(req.get('authorization')),
-      userId: req.user?.id ?? null,
-      requestBody,
-      responseBody,
-    };
-
-    void sendLogToGrafana(event, 'http');
-  });
-
-  requestContext.run({ userId: req.user?.id ?? null }, next);
-}
-
-module.exports = { httpLogger, sanitize, sanitizeSql, sendLogToGrafana, getCurrentUserId };
+module.exports = new Logger();
