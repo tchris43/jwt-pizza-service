@@ -1,4 +1,6 @@
 const config = require('./config');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const requestContext = new AsyncLocalStorage();
 
 class Logger {
   httpLogger = (req, res, next) => {
@@ -17,15 +19,15 @@ class Logger {
       res.send = send;
       return res.send(resBody);
     };
-    next();
+    requestContext.run({ userId: req.user?.id ?? null }, next);
   };
 
   log(level, type, logData) {
-    const labels = { component: config.source, level: level, type: type };
+    const labels = { component: config.logging.source, level: level, type: type };
     const values = [this.nowString(), this.sanitize(logData)];
     const logEvent = { streams: [{ stream: labels, values: [values] }] };
 
-    this.sendLogToGrafana(logEvent);
+    this.postLogEvent(logEvent);
   }
 
   statusToLogLevel(statusCode) {
@@ -43,14 +45,28 @@ class Logger {
     return logData.replace(/\\"password\\":\s*\\"[^"]*\\"/g, '\\"password\\": \\"*****\\"');
   }
 
-  sendLogToGrafana(event) {
+  getCurrentUserId() {
+    return requestContext.getStore()?.userId ?? null;
+  }
+
+  sanitizeSql(sql) {
+    return sql.replace(/'(?:''|\\.|[^'])*'/g, "'[REDACTED]'");
+  }
+
+  sendLogToGrafana = (event, type = 'application') => {
+    const statusCode = event.statusCode;
+    const level = statusCode ? this.statusToLogLevel(statusCode) : 'info';
+    this.log(level, type, event);
+  }
+
+  postLogEvent(event) {
     const body = JSON.stringify(event);
-    fetch(`${config.endpointUrl}`, {
+    fetch(`${config.logging.endpointUrl}`, {
       method: 'post',
       body: body,
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.accountId}:${config.apiKey}`,
+        Authorization: `Bearer ${config.logging.accountId}:${config.logging.apiKey}`,
       },
     }).then((res) => {
       if (!res.ok) console.log('Failed to send log to Grafana');
