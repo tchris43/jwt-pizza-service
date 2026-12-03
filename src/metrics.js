@@ -170,7 +170,16 @@ function getHttpMetrics() {
                     value: stats.count,
                     attributes: { route },
                 })),
-            }
+            },
+            {
+            name: 'http_requests_by_status_total',
+            type: 'sum',
+            unit: '1',
+            points: Object.entries(requestMetrics.byStatus).map(([status, value]) => ({
+                value,
+                attributes: { status }, // This creates the label in Grafana!
+                })),
+            },
         );
     }
 
