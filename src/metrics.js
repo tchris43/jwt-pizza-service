@@ -94,6 +94,19 @@ function requestTracker(req, res, next) {
         totalMs: 0,
         };
 
+                // 1. Make sure the 'byStatus' object exists
+        if (!requestMetrics.byStatus) {
+            requestMetrics.byStatus = {};
+        }
+
+        // 2. Increment the count for this specific status code
+        if (requestMetrics.byStatus[res.statusCode]) {
+            requestMetrics.byStatus[res.statusCode] += 1;
+        } else {
+            // This is the first time we've seen this status (e.g., 500)
+            requestMetrics.byStatus[res.statusCode] = 1;
+        }
+
         stats.count += 1;
         stats.totalMs += durationMs;
 
