@@ -96,8 +96,17 @@ franchiseRouter.post(
 // deleteFranchise
 franchiseRouter.delete(
   '/:franchiseId',
+  authRouter.authenticateToken,
   asyncHandler(async (req, res) => {
+    if (!req.user.isRole(Role.Admin)) {
+      return res.status(403).json({ message: 'unauthorized' });
+    }
+
     const franchiseId = Number(req.params.franchiseId);
+    if (!Number.isInteger(franchiseId) || franchiseId <= 0) {
+      throw new StatusCodeError('invalid franchise id', 400);
+    }
+
     await DB.deleteFranchise(franchiseId);
     res.json({ message: 'franchise deleted' });
   })

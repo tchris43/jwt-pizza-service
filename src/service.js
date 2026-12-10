@@ -53,6 +53,10 @@ app.use('*', (req, res) => {
 
 // Default error handler for all exceptions and errors.
 app.use((err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+
   const statusCode = err.statusCode ?? 500;
   if (statusCode >= 500) {
     void sendLogToGrafana({
@@ -65,8 +69,8 @@ app.use((err, req, res, next) => {
     }, 'exception');
   }
 
-  res.status(statusCode).json({ message: err.message, stack: err.stack });
-  next();
+  const message = statusCode >= 500 ? 'internal server error' : err.message;
+  res.status(statusCode).json({ message });
 });
 
 module.exports = app;
